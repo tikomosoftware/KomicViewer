@@ -18,6 +18,9 @@ public partial class MainForm : Form
     private readonly ArchiveReader _archiveReader = new();
     private readonly ComicViewerPanel _viewerPanel = new();
     private int _currentPage;
+    private CancellationTokenSource? _displayCancellation;
+    private bool _isLoadingArchive;
+    private bool _isClosing;
     private bool _isRightToLeft = true; // true = right-to-left reading (default)
     private bool _isFullScreen;
     private FormWindowState _previousWindowState;
@@ -680,11 +683,18 @@ public partial class MainForm : Form
 
     private async Task LoadArchiveAsync(string filePath)
     {
+        if (_isLoadingArchive || _isClosing) return;
+        _isLoadingArchive = true;
+        CancelDisplay();
+        _viewerPanel.ClearPages();
         try
         {
             Cursor = Cursors.WaitCursor;
             
-            if (await _archiveReader.LoadAsync(filePath))
+            var loaded = await _archiveReader.LoadAsync(filePath);
+            if (_isClosing) return;
+            _isLoadingArchive = false;
+            if (loaded)
             {
                 _currentPage = 0;
                 UpdateDisplay();
@@ -697,16 +707,27 @@ public partial class MainForm : Form
         }
         catch (Exception ex)
         {
+            if (_isClosing) return;
             ShowMessageBoxSafely($"{LanguageManager.GetString("CouldNotOpenFile")}\n{ex.Message}", LanguageManager.GetString("Error"), MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         finally
         {
-            Cursor = Cursors.Default;
+            _isLoadingArchive = false;
+            if (!_isClosing) Cursor = Cursors.Default;
         }
     }
 
-    private void UpdateDisplay()
+    private void CancelDisplay()
     {
+        _displayCancellation?.Cancel();
+        _displayCancellation?.Dispose();
+        _displayCancellation = null;
+    }
+
+    private async void UpdateDisplay()
+    {
+        if (_isLoadingArchive || _isClosing) return;
+        CancelDisplay();
         if (!_archiveReader.IsLoaded)
         {
             _viewerPanel.ClearPages();
@@ -714,63 +735,67 @@ public partial class MainForm : Form
             return;
         }
 
-        // Fetch current and potential next page
-        var page1 = _archiveReader.GetPage(_currentPage);
-        var page2 = (_currentPage + 1 < _archiveReader.PageCount) ? _archiveReader.GetPage(_currentPage + 1) : null;
-
+        _displayCancellation = new CancellationTokenSource();
+        var token = _displayCancellation.Token;
+        var pageIndex = _currentPage;
+        var targetMode = _desiredViewMode ?? _viewerPanel.ViewMode;
+        Image? page1 = null;
+        Image? page2 = null;
+        // Update navigation immediately; completed older reads must never change it.
+        UpdateTitle();
+        UpdateSlider();
         try
         {
-            var targetMode = _desiredViewMode ?? _viewerPanel.ViewMode;
-
-            // If in dual page mode, check if we should fall back to single page based on orientation
-            if (targetMode == ViewMode.DualPage && _viewerPanel.PreferSingleOnLandscape)
+            page1 = await _archiveReader.GetPageAsync(pageIndex, token);
+            token.ThrowIfCancellationRequested();
+            if (targetMode == ViewMode.DualPage)
             {
-                bool isLandscape = false;
-                if (page1 != null && page1.Width > page1.Height) isLandscape = true;
-                if (page2 != null && page2.Width > page2.Height) isLandscape = true;
-                
-                if (isLandscape || page1 == null || page2 == null)
-                {
+                // A landscape current page already determines the layout.
+                if (_viewerPanel.PreferSingleOnLandscape && (page1 == null || page1.Width > page1.Height))
                     targetMode = ViewMode.SinglePage;
+                else
+                {
+                    page2 = await _archiveReader.GetPageAsync(pageIndex + 1, token);
+                    token.ThrowIfCancellationRequested();
+                    if (_viewerPanel.PreferSingleOnLandscape && (page2 == null || page2.Width > page2.Height))
+                        targetMode = ViewMode.SinglePage;
                 }
             }
 
-            // Apply targetMode to viewer panel
-            if (_viewerPanel.ViewMode != targetMode)
-                _viewerPanel.ViewMode = targetMode;
-
-            if (_viewerPanel.ViewMode == ViewMode.SinglePage)
-            {
-                // In single page mode, only use page1 (page2 will be disposed in finally)
+            token.ThrowIfCancellationRequested();
+            if (_isClosing) return;
+            _viewerPanel.ViewMode = targetMode;
+            if (targetMode == ViewMode.SinglePage)
                 _viewerPanel.SetPages(page1);
-            }
             else
             {
-                // In dual page mode, use both
                 _viewerPanel.SetPages(page1, page2);
+                page2 = null; // Ownership transferred to the panel.
             }
+            page1 = null;
+            UpdateTitle();
+            UpdateSlider();
+            UpdateAdjustmentButtons();
+            UpdateViewToggleButton();
+
+            page2?.Dispose();
+            page2 = null;
+            // Read only the next visible page/spread so speculation cannot evict
+            // the next page again when just two large images fill the cache.
+            int next = pageIndex + (targetMode == ViewMode.DualPage ? 2 : 1);
+            await _archiveReader.PrefetchAsync(targetMode == ViewMode.DualPage ? new[] { next, next + 1 } : new[] { next }, token);
         }
+        catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) when (_isClosing || token.IsCancellationRequested) { }
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"UpdateDisplay error: {ex.Message}");
         }
         finally
         {
-            // Note: ComicViewerPanel.SetPages handles disposal of its previous images.
-            // But we fetched page1/page2 here. If we didn't pass them to SetPages, 
-            // or if SetPages makes its own copies (it doesn't currently), we might need to dispose.
-            // However, our new ArchiveReader returns clones, so we MUST ensure these clones are either:
-            // 1. Passed to SetPages (which now disposes old ones).
-            // 2. Disposed here if NOT used.
-            
-            if (_viewerPanel.ViewMode == ViewMode.SinglePage)
-            {
-                page2?.Dispose(); // page2 wasn't used
-            }
+            page1?.Dispose();
+            page2?.Dispose();
         }
-
-        UpdateTitle();
-        UpdateSlider();
     }
 
     private void UpdateTitle()
@@ -787,7 +812,7 @@ public partial class MainForm : Form
 
     private void NextPage()
     {
-        if (!_archiveReader.IsLoaded) return;
+        if (_isLoadingArchive || _isClosing || !_archiveReader.IsLoaded) return;
 
         var increment = _viewerPanel.ViewMode == ViewMode.DualPage ? 2 : 1;
         var newPage = _currentPage + increment;
@@ -801,7 +826,7 @@ public partial class MainForm : Form
 
     private void PreviousPage()
     {
-        if (!_archiveReader.IsLoaded) return;
+        if (_isLoadingArchive || _isClosing || !_archiveReader.IsLoaded) return;
 
         var decrement = _viewerPanel.ViewMode == ViewMode.DualPage ? 2 : 1;
         var newPage = _currentPage - decrement;
@@ -822,7 +847,7 @@ public partial class MainForm : Form
 
     private void GoToPage(int page)
     {
-        if (!_archiveReader.IsLoaded) return;
+        if (_isLoadingArchive || _isClosing || !_archiveReader.IsLoaded) return;
         
         _currentPage = Math.Clamp(page, 0, _archiveReader.PageCount - 1);
         UpdateDisplay();
@@ -830,52 +855,10 @@ public partial class MainForm : Form
 
     private void SetViewMode(ViewMode mode)
     {
-        if (_viewerPanel.ViewMode == mode) return;
-
-        // 見開きへ切替え要求時に「横長時単ページ」設定が有効なら、
-        // 現在ページと次ページを確認して、どちらかが横長または片側欠けなら単ページのままにする
-        if (mode == ViewMode.DualPage && _viewerPanel.PreferSingleOnLandscape && _archiveReader.IsLoaded)
-        {
-            Image? left = null;
-            Image? right = null;
-            try
-            {
-                left = _archiveReader.GetPage(_currentPage);
-                right = _archiveReader.GetPage(_currentPage + 1);
-
-                var leftMissing = left == null;
-                var rightMissing = right == null;
-                var leftLandscape = left != null && left.Width > left.Height;
-                var rightLandscape = right != null && right.Width > right.Height;
-
-                if (leftMissing || rightMissing || leftLandscape || rightLandscape)
-                {
-                    // 単ページのままにして表示崩れを防ぐ
-                    _viewerPanel.ViewMode = ViewMode.SinglePage;
-                    UpdateDisplay();
-                    
-                    // 調整ボタンの表示を更新
-                    UpdateAdjustmentButtons();
-                    
-                    // ツールバーボタンの状態を更新
-                    UpdateViewToggleButton();
-                    return;
-                }
-            }
-            finally
-            {
-                left?.Dispose();
-                right?.Dispose();
-            }
-        }
-
+        _desiredViewMode = mode;
         _viewerPanel.ViewMode = mode;
         UpdateDisplay();
-        
-        // 調整ボタンの表示を更新
         UpdateAdjustmentButtons();
-        
-        // ツールバーボタンの状態を更新
         UpdateViewToggleButton();
     }
 
@@ -954,6 +937,9 @@ public partial class MainForm : Form
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         base.OnFormClosing(e);
+        if (e.Cancel) return;
+        _isClosing = true;
+        CancelDisplay();
         SaveSettings(); // 設定を保存
         _toolbarHideTimer?.Stop();
         _toolbarHideTimer?.Dispose();
@@ -1088,6 +1074,8 @@ public partial class MainForm : Form
 
     private void CloseFile()
     {
+        if (_isLoadingArchive) return;
+        CancelDisplay();
         _archiveReader.Close();
         _currentPage = 0;
         _viewerPanel.ClearPages();
@@ -1619,7 +1607,7 @@ public partial class MainForm : Form
 
     private void AdjustPageForward()
     {
-        if (!_archiveReader.IsLoaded) return;
+        if (_isLoadingArchive || _isClosing || !_archiveReader.IsLoaded) return;
         
         // 1ページだけ進む
         var newPage = _currentPage + 1;
@@ -1632,7 +1620,7 @@ public partial class MainForm : Form
 
     private void AdjustPageBackward()
     {
-        if (!_archiveReader.IsLoaded) return;
+        if (_isLoadingArchive || _isClosing || !_archiveReader.IsLoaded) return;
         
         // 1ページだけ戻る
         var newPage = _currentPage - 1;

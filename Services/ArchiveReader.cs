@@ -3,7 +3,7 @@ using SharpCompress.Common;
 using System.Text.RegularExpressions;
 using SkiaSharp;
 using LibHeifSharp;
-using System.Runtime.InteropServices;
+using System.Drawing.Imaging;
 
 namespace KomicViewer.Services;
 
@@ -16,6 +16,13 @@ public sealed partial class ArchiveReader : IDisposable
     private IArchive? _archive;
     private Stream? _archiveStream;
     private bool _disposed;
+    private readonly object _sync = new();
+    // One requested page and one speculative page may decode concurrently.
+    private readonly SemaphoreSlim _decodeSlots = new(2, 2);
+    private const long CacheBudgetBytes = 256L * 1024 * 1024;
+    private const int MaxCachedPages = 6;
+    private readonly LinkedList<int> _cacheOrder = new();
+    private long _cachedBytes;
 
     public int PageCount => _images.Count;
     public bool IsLoaded => _images.Count > 0;
@@ -27,49 +34,53 @@ public sealed partial class ArchiveReader : IDisposable
     {
         await Task.Run(() =>
         {
-            Close();
-
-            if (!File.Exists(filePath))
-                throw new FileNotFoundException("Archive file not found", filePath);
-
-            var ext = Path.GetExtension(filePath).ToLowerInvariant();
-
-            // Open underlying stream and keep it alive while archive is used
-            _archiveStream = File.OpenRead(filePath);
-
-            try
+            lock (_sync)
             {
-                if (ext == ".rar" || ext == ".cbr")
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                CloseCore();
+
+                if (!File.Exists(filePath))
+                    throw new FileNotFoundException("Archive file not found", filePath);
+
+                var ext = Path.GetExtension(filePath).ToLowerInvariant();
+
+                // Open underlying stream and keep it alive while archive is used
+                _archiveStream = File.OpenRead(filePath);
+
+                try
                 {
-                    // Use explicit RAR opener
-                    _archive = SharpCompress.Archives.Rar.RarArchive.Open(_archiveStream);
+                    if (ext == ".rar" || ext == ".cbr")
+                    {
+                        // Use explicit RAR opener
+                        _archive = SharpCompress.Archives.Rar.RarArchive.Open(_archiveStream);
+                    }
+                    else
+                    {
+                        // For ZIP/CBZ and other supported formats, use factory on the stream
+                        _archive = ArchiveFactory.Open(_archiveStream);
+                    }
                 }
-                else
+                catch
                 {
-                    // For ZIP/CBZ and other supported formats, use factory on the stream
-                    _archive = ArchiveFactory.Open(_archiveStream);
+                    // If opening failed, dispose stream and rethrow
+                    _archiveStream?.Dispose();
+                    _archiveStream = null;
+                    throw;
                 }
-            }
-            catch
-            {
-                // If opening failed, dispose stream and rethrow
-                _archiveStream?.Dispose();
-                _archiveStream = null;
-                throw;
-            }
 
-            var imageEntries = _archive.Entries
-                .Where(e => !e.IsDirectory && IsImageFile(e.Key ?? ""))
-                .OrderBy(e => NaturalSortKey(e.Key ?? ""))
-                .ToList();
+                var imageEntries = _archive.Entries
+                    .Where(e => !e.IsDirectory && IsImageFile(e.Key ?? ""))
+                    .OrderBy(e => NaturalSortKey(e.Key ?? ""))
+                    .ToList();
 
-            _images = imageEntries.Select((e, i) => new ArchiveImage
-            {
-                Index = i,
-                EntryKey = e.Key ?? "",
-                Entry = e
-            }).ToList();
-        });
+                _images = imageEntries.Select((e, i) => new ArchiveImage
+                {
+                    Index = i,
+                    EntryKey = e.Key ?? "",
+                    Entry = e
+                }).ToList();
+            }
+        }).ConfigureAwait(false);
 
         return IsLoaded;
     }
@@ -77,76 +88,151 @@ public sealed partial class ArchiveReader : IDisposable
     /// <summary>
     /// Get image at specified page index
     /// </summary>
-    public Image? GetPage(int pageIndex)
+    public Image? GetPage(int pageIndex) => GetPageCore(pageIndex, true);
+
+    /// <summary>Decode and copy pages away from the UI thread. The caller owns the result.</summary>
+    public Task<Image?> GetPageAsync(int pageIndex, CancellationToken cancellationToken = default)
     {
-        if (pageIndex < 0 || pageIndex >= _images.Count)
-            return null;
-
-        var archiveImage = _images[pageIndex];
-
-        // Return a copy of cached image if available
-        if (archiveImage.CachedImage != null)
+        return Task.Run(() =>
         {
+            var image = GetPageCore(pageIndex, true, cancellationToken);
+            if (cancellationToken.IsCancellationRequested)
+            {
+                image?.Dispose();
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+            return image;
+        }, cancellationToken);
+    }
+
+    /// <summary>Archive reads are serialized; decoding does not block cached pages.</summary>
+    public async Task PrefetchAsync(IEnumerable<int> pageIndices, CancellationToken cancellationToken = default)
+    {
+        foreach (var index in pageIndices)
+        {
+            await Task.Run(() => GetPageCore(index, false, cancellationToken), cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    // Called only with _sync held. Copies have independent GDI+ lifetimes.
+    private bool TryGetCachedPage(ArchiveImage entry, int index, bool returnImage, out Image? image)
+    {
+        image = null;
+        if (entry.CachedImage == null) return false;
+        _cacheOrder.Remove(index);
+        _cacheOrder.AddLast(index);
+        if (returnImage) image = (Image)entry.CachedImage.Clone();
+        return true;
+    }
+
+    private bool IsCurrentEntry(int index, ArchiveImage entry) =>
+        index < _images.Count && ReferenceEquals(_images[index], entry);
+
+    private Image? GetPageCore(int pageIndex, bool returnImage, CancellationToken cancellationToken = default)
+    {
+        ArchiveImage entry;
+        lock (_sync)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (pageIndex < 0 || pageIndex >= _images.Count) return null;
+            entry = _images[pageIndex];
+            if (TryGetCachedPage(entry, pageIndex, returnImage, out var cached)) return cached;
+        }
+
+        // Requests for the same page share the first decode. Unrelated cached
+        // pages stay accessible while a slow WebP is being decoded.
+        lock (entry)
+        {
+            lock (_sync)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!IsCurrentEntry(pageIndex, entry)) return null;
+                if (TryGetCachedPage(entry, pageIndex, returnImage, out var cached)) return cached;
+            }
+
+            _decodeSlots.Wait(cancellationToken);
+            Image? result = null;
             try
             {
-                // Return a copy so the caller can dispose it without affecting the cache
-                return new Bitmap(archiveImage.CachedImage);
-            }
-            catch
-            {
-                // If the cached image is somehow invalid, clear it and fall through to reload
-                archiveImage.CachedImage = null;
-            }
-        }
-
-        try
-        {
-            using var entryStream = archiveImage.Entry.OpenEntryStream();
-            using var ms = new MemoryStream();
-            entryStream.CopyTo(ms);
-            ms.Position = 0;
-
-            if (ms.Length == 0) return null;
-
-            Image? result = null;
-            var ext = Path.GetExtension(archiveImage.EntryKey).ToLowerInvariant();
-
-            if (ext == ".avif")
-            {
-                result = LoadAvifWithLibHeif(ms);
-            }
-            else if (ext == ".webp")
-            {
-                result = LoadImageWithSkia(ms);
-            }
-            else
-            {
-                try
+                using var ms = new MemoryStream();
+                lock (_sync)
                 {
-                    // Try standard GDI+ first
-                    using var img = Image.FromStream(ms);
-                    // Create a copy to avoid dependency on the stream
-                    result = new Bitmap(img);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (!IsCurrentEntry(pageIndex, entry)) return null;
+                    using var entryStream = entry.Entry.OpenEntryStream();
+                    entryStream.CopyTo(ms);
                 }
-                catch (ArgumentException)
-                {
-                    // Fallback to SkiaSharp for problematic JPG/PNG/etc.
-                    ms.Position = 0;
+                cancellationToken.ThrowIfCancellationRequested();
+                if (ms.Length == 0) return null;
+                ms.Position = 0;
+
+                // The entry bytes are detached from the archive. Closing or
+                // replacing the archive is safe while native decoding runs.
+                var ext = Path.GetExtension(entry.EntryKey).ToLowerInvariant();
+                if (ext == ".avif")
+                    result = LoadAvifWithLibHeif(ms);
+                else if (ext == ".webp")
                     result = LoadImageWithSkia(ms);
+                else
+                {
+                    try
+                    {
+                        using var img = Image.FromStream(ms);
+                        result = new Bitmap(img);
+                    }
+                    catch (ArgumentException)
+                    {
+                        ms.Position = 0;
+                        result = LoadImageWithSkia(ms);
+                    }
+                }
+                if (result == null) return null;
+
+                lock (_sync)
+                {
+                    // A decode from a closed/replaced archive must not enter
+                    // the new archive's cache or reach the viewer.
+                    if (_disposed || !IsCurrentEntry(pageIndex, entry)) return null;
+                    long bytes = (long)result.Width * result.Height * 4;
+                    if (bytes > CacheBudgetBytes)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (!returnImage) return null;
+                        var uncached = result;
+                        result = null;
+                        return uncached;
+                    }
+
+                    while (_cacheOrder.Count > 0 &&
+                        (_cachedBytes + bytes > CacheBudgetBytes || _cacheOrder.Count >= MaxCachedPages))
+                    {
+                        var oldest = _cacheOrder.First!.Value;
+                        _cacheOrder.RemoveFirst();
+                        var evicted = _images[oldest];
+                        _cachedBytes -= (long)evicted.CachedImage!.Width * evicted.CachedImage.Height * 4;
+                        evicted.CachedImage.Dispose();
+                        evicted.CachedImage = null;
+                    }
+                    entry.CachedImage = result;
+                    result = null; // The cache now owns the decoded pixels.
+                    _cachedBytes += bytes;
+                    _cacheOrder.AddLast(pageIndex);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return returnImage ? (Image)entry.CachedImage.Clone() : null;
                 }
             }
-
-            if (result != null)
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
             {
-                archiveImage.CachedImage = result;
-                return new Bitmap(result);
+                System.Diagnostics.Debug.WriteLine($"Error loading page {pageIndex}: {ex.Message}");
+                return null;
             }
-            return null;
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine($"Error loading page {pageIndex}: {ex.Message}");
-            return null;
+            finally
+            {
+                result?.Dispose();
+                _decodeSlots.Release();
+            }
         }
     }
 
@@ -174,39 +260,10 @@ public sealed partial class ArchiveReader : IDisposable
             var plane = heifImage.GetPlane(HeifChannel.Interleaved);
             var info = new SKImageInfo(heifImage.Width, heifImage.Height, SKColorType.Rgba8888, SKAlphaType.Unpremul);
             
-            using var bitmap = new SKBitmap(info);
-            int srcStride = plane.Stride;
-            int dstStride = bitmap.RowBytes;
-            int height = heifImage.Height;
-            int copyWidth = Math.Min(srcStride, dstStride);
-            
-            IntPtr dstPtr = bitmap.GetPixels();
-            if (srcStride == dstStride)
-            {
-                int totalSize = srcStride * height;
-                byte[] buffer = new byte[totalSize];
-                Marshal.Copy(plane.Scan0, buffer, 0, totalSize);
-                Marshal.Copy(buffer, 0, dstPtr, totalSize);
-            }
-            else
-            {
-                for (int row = 0; row < height; row++)
-                {
-                    IntPtr srcRow = IntPtr.Add(plane.Scan0, row * srcStride);
-                    IntPtr dstRow = IntPtr.Add(dstPtr, row * dstStride);
-                    byte[] rowBuffer = new byte[copyWidth];
-                    Marshal.Copy(srcRow, rowBuffer, 0, copyWidth);
-                    Marshal.Copy(rowBuffer, 0, dstRow, copyWidth);
-                }
-            }
-
-            using var skImage = SKImage.FromBitmap(bitmap);
-            using var pngData = skImage.Encode(SKEncodedImageFormat.Png, 100);
-            if (pngData == null) return null;
-
-            using var outStream = pngData.AsStream();
-            using var tempImg = Image.FromStream(outStream);
-            return new Bitmap(tempImg);
+            // Borrow libheif's RGBA plane while heifImage is alive; Skia converts
+            // directly into the GDI+ bitmap, including channel order and alpha.
+            using var pixels = new SKPixmap(info, plane.Scan0, plane.Stride);
+            return CopyPixelsToBitmap(pixels);
         }
         catch (DllNotFoundException)
         {
@@ -245,26 +302,27 @@ public sealed partial class ArchiveReader : IDisposable
                 return null;
             }
 
-            var info = codec.Info;
-            using var bitmap = new SKBitmap(info.Width, info.Height, info.ColorType, info.AlphaType);
-            var res = codec.GetPixels(bitmap.Info, bitmap.GetPixels());
-            if (res != SKCodecResult.Success && res != SKCodecResult.IncompleteInput)
+            // Decode directly into GDI+'s final buffer instead of allocating
+            // an SKBitmap and copying the full-resolution pixels afterwards.
+            var info = new SKImageInfo(codec.Info.Width, codec.Info.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
+            var result = new Bitmap(info.Width, info.Height, PixelFormat.Format32bppPArgb);
+            try
             {
-                System.Diagnostics.Debug.WriteLine($"SkiaSharp error: GetPixels failed with {res}");
-                return null;
+                var pixels = result.LockBits(new Rectangle(Point.Empty, result.Size), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+                try
+                {
+                    var status = codec.GetPixels(info, pixels.Scan0, pixels.Stride, SKCodecOptions.Default);
+                    if (status != SKCodecResult.Success && status != SKCodecResult.IncompleteInput)
+                        throw new InvalidOperationException($"SkiaSharp GetPixels failed with {status}");
+                }
+                finally { result.UnlockBits(pixels); }
+                return result;
             }
-
-            using var skImage = SKImage.FromBitmap(bitmap);
-            using var pngData = skImage.Encode(SKEncodedImageFormat.Png, 100);
-            if (pngData == null)
+            catch
             {
-                System.Diagnostics.Debug.WriteLine("SkiaSharp error: Failed to encode image to PNG for GDI+ conversion");
-                return null;
+                result.Dispose();
+                throw;
             }
-
-            using var outStream = pngData.AsStream();
-            using var tempImg = Image.FromStream(outStream);
-            return new Bitmap(tempImg);
         }
         catch (Exception ex)
         {
@@ -278,15 +336,41 @@ public sealed partial class ArchiveReader : IDisposable
     /// </summary>
     public void Close()
     {
-        foreach (var img in _images)
-        {
-            img.CachedImage?.Dispose();
-        }
+        lock (_sync) CloseCore();
+    }
+
+    private void CloseCore()
+    {
+        foreach (var img in _images) img.CachedImage?.Dispose();
         _images.Clear();
+        _cacheOrder.Clear();
+        _cachedBytes = 0;
         _archive?.Dispose();
         _archive = null;
         _archiveStream?.Dispose();
         _archiveStream = null;
+    }
+
+    private static Bitmap CopyPixelsToBitmap(SKPixmap pixels)
+    {
+        var result = new Bitmap(pixels.Width, pixels.Height, PixelFormat.Format32bppPArgb);
+        try
+        {
+            var data = result.LockBits(new Rectangle(Point.Empty, result.Size), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+            try
+            {
+                var info = new SKImageInfo(pixels.Width, pixels.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
+                if (!pixels.ReadPixels(info, data.Scan0, data.Stride))
+                    throw new InvalidOperationException("Could not convert decoded pixels to BGRA.");
+            }
+            finally { result.UnlockBits(data); }
+            return result;
+        }
+        catch
+        {
+            result.Dispose();
+            throw;
+        }
     }
 
     private static bool IsImageFile(string fileName)
@@ -308,10 +392,11 @@ public sealed partial class ArchiveReader : IDisposable
 
     public void Dispose()
     {
-        if (!_disposed)
+        lock (_sync)
         {
-            Close();
+            if (_disposed) return;
             _disposed = true;
+            CloseCore();
         }
     }
 

@@ -3,7 +3,7 @@
 ; Non-commercial use only
 
 #define MyAppName "KomicViewer"
-#define MyAppVersion "1.3"
+#define MyAppVersion "1.4"
 #define MyAppPublisher "tikomo software"
 #define MyAppExeName "KomicViewer.exe"
 

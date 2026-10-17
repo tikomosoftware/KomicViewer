@@ -9,6 +9,8 @@ public sealed class ComicViewerPanel : Panel
 {
     private Image? _leftPage;
     private Image? _rightPage;
+    private Bitmap? _scaledLeftPage;
+    private Bitmap? _scaledRightPage;
     private ViewMode _viewMode = ViewMode.SinglePage;
     private FitMode _fitMode = FitMode.FitToWindow;
     private int _clickZoneWidth = 100; // クリック領域の幅（ピクセル）
@@ -132,6 +134,7 @@ public sealed class ComicViewerPanel : Panel
     {
         lock (_pageLock)
         {
+            ClearScaledPages();
             // 古い画像を保持
             var oldLeftPage = _leftPage;
             var oldRightPage = _rightPage;
@@ -329,7 +332,7 @@ public sealed class ComicViewerPanel : Panel
         if (image == null) return;
 
         var rect = CalculateFitRect(image.Size, ClientRectangle);
-        g.DrawImage(image, rect);
+        DrawPage(g, image, rect);
     }
 
     private void DrawDualPage(Graphics g, Image? currentPage, Image? nextPage)
@@ -377,8 +380,8 @@ public sealed class ComicViewerPanel : Panel
                 Console.WriteLine("左開き: 現在ページを左側、次ページを右側に配置");
             }
 
-            g.DrawImage(currentPage, currentRect);
-            g.DrawImage(nextPage, nextRect);
+            DrawPage(g, currentPage, currentRect);
+            DrawPage(g, nextPage, nextRect);
             return;
         }
 
@@ -397,7 +400,7 @@ public sealed class ComicViewerPanel : Panel
                 area = new Rectangle(0, 0, ClientRectangle.Width / 2, ClientRectangle.Height);
             }
             var rect = CalculateFitRect(currentPage.Size, area);
-            g.DrawImage(currentPage, rect);
+            DrawPage(g, currentPage, rect);
         }
         
         if (nextPage != null)
@@ -414,8 +417,39 @@ public sealed class ComicViewerPanel : Panel
                 area = new Rectangle(ClientRectangle.Width / 2, 0, ClientRectangle.Width / 2, ClientRectangle.Height);
             }
             var rect = CalculateFitRect(nextPage.Size, area);
-            g.DrawImage(nextPage, rect);
+            DrawPage(g, nextPage, rect);
         }
+    }
+
+    private void ClearScaledPages()
+    {
+        _scaledLeftPage?.Dispose();
+        _scaledRightPage?.Dispose();
+        _scaledLeftPage = null;
+        _scaledRightPage = null;
+    }
+
+    private void DrawPage(Graphics g, Image image, Rectangle rect)
+    {
+        if (rect.Width <= 0 || rect.Height <= 0) return;
+        // Avoid allocating an enormous offscreen bitmap in fit-to-width/height modes.
+        if ((long)rect.Width * rect.Height > (long)ClientSize.Width * ClientSize.Height * 2)
+        {
+            g.DrawImage(image, rect);
+            return;
+        }
+        ref var scaled = ref (ReferenceEquals(image, _leftPage) ? ref _scaledLeftPage : ref _scaledRightPage);
+        if (scaled == null || scaled.Size != rect.Size)
+        {
+            scaled?.Dispose();
+            scaled = new Bitmap(rect.Width, rect.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            using var graphics = Graphics.FromImage(scaled);
+            graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+            graphics.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+            graphics.DrawImage(image, new Rectangle(Point.Empty, rect.Size));
+        }
+        // Arrow fades repaint at 60 FPS; reuse the already scaled page pixels.
+        g.DrawImageUnscaled(scaled, rect.Location);
     }
 
     private Rectangle CalculateFitRect(Size imageSize, Rectangle container)
@@ -559,6 +593,7 @@ public sealed class ComicViewerPanel : Panel
     protected override void OnResize(EventArgs e)
     {
         base.OnResize(e);
+        ClearScaledPages();
         Invalidate();
     }
 
@@ -566,6 +601,7 @@ public sealed class ComicViewerPanel : Panel
     {
         if (disposing)
         {
+            ClearPages();
             _arrowHideTimer?.Stop();
             _arrowHideTimer?.Dispose();
             _arrowFadeTimer?.Stop();
