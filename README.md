@@ -1,14 +1,14 @@
-# Komic Viewer v1.4
+# Komic Viewer v1.5
 
 📖 軽量で使いやすいコミック・マンガビューアー
 
-![Komic Viewer](https://img.shields.io/badge/Platform-Windows-blue) ![.NET](https://img.shields.io/badge/.NET-9.0-purple) ![License](https://img.shields.io/badge/License-MIT-green) ![Version](https://img.shields.io/badge/Version-1.4-orange)
+![Komic Viewer](https://img.shields.io/badge/Platform-Windows-blue) ![.NET](https://img.shields.io/badge/.NET-9.0-purple) ![License](https://img.shields.io/badge/License-MIT-green) ![Version](https://img.shields.io/badge/Version-1.5-orange)
 
 ## 🎯 特徴
 
 - **大きな画像も快適に**: バックグラウンド読み込みと次ページの先読みで、ページ送りの待ち時間を軽減
 - **多彩な表示モード**: 単ページ・見開き表示に対応
-- **豊富な対応形式**: ZIP, RAR, CBZ, CBR形式をサポート
+- **豊富な対応形式**: ZIP, RAR, CBZ, CBR, EPUB, PDF形式をサポート
 - **テーマ切り替え**: ライト・ダークテーマ対応
 - **直感的操作**: マウス・キーボード・ホイール・ツールバースクロールバーでの快適なナビゲーション
 - **フルスクリーン対応**: 集中して読書を楽しめる（自動非表示ツールバー付き）
@@ -162,7 +162,7 @@
 **解決方法**: [.NET 9.0 Runtime](https://dotnet.microsoft.com/download/dotnet/9.0)をインストール
 
 ### ファイルが開けない
-- **対応形式を確認**: ZIP, RAR, CBZ, CBR のみ対応
+- **対応形式を確認**: ZIP, RAR, CBZ, CBR, EPUB, PDF に対応
 - **ファイル破損**: 別のアーカイブツールで確認
 - **パスワード保護**: 現在未対応
 
@@ -176,6 +176,10 @@
 - **HP**: https://tikomosoftware.github.io
 
 ## 📋 更新履歴
+
+### v1.5
+
+- Windows版とAndroid版でEPUBとPDFの閲覧に対応しました。
 
 ### v1.4 (2026-10-18)
 
@@ -309,3 +313,29 @@
 
 © 2026 tikomo software
 
+
+## Windows版のEPUB読書画面
+
+「ファイルを開く」またはドラッグ＆ドロップで `.epub` を選ぶと、メインウィンドウ内がEPUB読書画面に切り替わります。本文表示にはWebView2を使用し、外部のEPUBアプリは起動しません。
+
+- EPUB2/EPUB3の本文を、パッケージに指定された章の順序で表示します。
+- 小説の横書き・縦書き・ルビ・挿絵を、書籍のHTML/CSSに基づいて表示します。
+- 目次の選択で章や見出しへ移動できます。
+- 「前のページ」「次のページ」は画面単位で移動し、章の端で前後の章へ進みます。
+- 本文上のマウスホイールは、下で次の画面、上で前の画面へ移動します。縦書きにも対応します。
+- 上部スライダーで、章をまたいで本文の途中へ移動できます。進捗は各章を等分し、章内のスクロール位置を加えた目安です（固定ページ数ではありません）。
+- 本文にフォーカスがあるときは、PageDown/Spaceで次へ、PageUpで前へ移動できます。
+- 「文字 −」「文字 ＋」で本文の基本文字サイズを変更できます。書籍で固定されたサイズには反映されない場合があります。
+- 固定レイアウトEPUBは、書籍のviewport指定に合わせて画面内に縮小します。
+
+表示には **Microsoft Edge WebView2 Runtime** が必要です。未導入の場合はMicrosoft公式サイトからインストールしてください。
+DRMで暗号化されたEPUB、音声・動画の同期再生、書籍内のスクリプト実行は対象外です。
+現時点では読書位置の永続保存や、EPUB専用の見開き表示はありません。
+
+## PDFの表示
+
+Windows版は「ファイルを開く」またはドラッグ＆ドロップでPDFを開きます。同じメイン画面で、ホイール・前後ボタン・キーボード・上部スライダーによるページ移動、単ページ／見開き表示が使えます。PDFはWindows標準の描画機能で必要なページだけ画像化します。Windows 10 バージョン2004以降、またはWindows 11が必要です。
+
+Android版は本棚の「＋」からPDFを選びます。スワイプ・前後ボタン・下部スライダーでページを移動し、ピンチで拡大できます。「拡大を解除」で全体表示へ戻せます。本棚から開くと最後に読んだページから再開します。
+
+PDFは閲覧用です。パスワード入力、本文検索・テキスト選択、注釈編集、PDF内リンクの操作は対象外です。表示画像の長辺はWindowsで2400px、Androidで1800pxに抑え、全ページの一括画像化は行いません。

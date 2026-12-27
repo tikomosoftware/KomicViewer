@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net9.0-windows</TargetFramework>
+    <TargetFramework>net9.0-windows10.0.19041.0</TargetFramework>
     <LangVersion>12</LangVersion>
     <Nullable>enable</Nullable>
     <UseWindowsForms>true</UseWindowsForms>
@@ -13,9 +13,9 @@
     <PublishSingleFile>false</PublishSingleFile>
     
     <!-- Version Information -->
-    <AssemblyVersion>1.4.0.0</AssemblyVersion>
-    <FileVersion>1.4.0.0</FileVersion>
-    <Version>1.4</Version>
+    <AssemblyVersion>1.5.0.0</AssemblyVersion>
+    <FileVersion>1.5.0.0</FileVersion>
+    <Version>1.5</Version>
     <AssemblyTitle>Komic Viewer</AssemblyTitle>
     <AssemblyDescription>軽量で使いやすいコミック・マンガビューアー</AssemblyDescription>
     <AssemblyCompany>tikomo software</AssemblyCompany>
@@ -24,6 +24,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3650.58" />
     <PackageReference Include="SharpCompress" Version="0.44.0" />
     <PackageReference Include="LibHeifSharp" Version="3.2.0" />
     <PackageReference Include="LibHeif.Native.Runtime" Version="1.20.2" />
@@ -50,4 +51,10 @@
     <None Remove="runtimes\win-x86\**" />
   </ItemGroup>
 
+  <!-- This application uses WinForms only; omit the SDK's optional WPF assembly. -->
+  <Target Name="RemoveWebView2WpfReference" BeforeTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <Reference Remove="@(Reference)" Condition="'%(Reference.Filename)' == 'Microsoft.Web.WebView2.Wpf'" />
+    </ItemGroup>
+  </Target>
 </Project>

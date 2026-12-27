@@ -8,6 +8,8 @@ import '../providers/settings_provider.dart';
 import '../providers/viewer_provider.dart';
 import '../widgets/bookshelf_grid.dart';
 import 'viewer_screen.dart';
+import 'epub_reader_screen.dart';
+import 'pdf_reader_screen.dart';
 
 /// 本棚画面（ホーム画面）
 ///
@@ -33,17 +35,33 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen> {
 
   /// ファイル選択 → ビューア画面へ遷移
   Future<void> _pickFile() async {
-    final filePath = await ref.read(archiveLoadProvider.notifier).pickAndLoadFile();
+    final filePath = await ref
+        .read(archiveLoadProvider.notifier)
+        .pickAndLoadFile();
     if (!mounted) return;
+
+    if (filePath != null && filePath.toLowerCase().endsWith('.pdf')) {
+      Navigator.of(context).push(
+        MaterialPageRoute(builder: (_) => PdfReaderScreen(filePath: filePath)),
+      );
+      return;
+    }
+
+    if (filePath != null && filePath.toLowerCase().endsWith('.epub')) {
+      Navigator.of(context).push(
+        MaterialPageRoute(builder: (_) => EpubReaderScreen(filePath: filePath)),
+      );
+      return;
+    }
 
     // エラーチェック（archiveLoadProvider または viewerProvider のエラー）
     final archiveError = ref.read(archiveLoadProvider).errorMessage;
     final viewerError = ref.read(viewerProvider).errorMessage;
     final error = archiveError ?? viewerError;
     if (error != null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(error)),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error)));
       ref.read(archiveLoadProvider.notifier).clearError();
       return;
     }
@@ -53,7 +71,9 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen> {
     final viewerState = ref.read(viewerProvider);
     if (viewerState.hasPages) {
       // 本棚に記録
-      await ref.read(bookshelfProvider.notifier).recordOpen(
+      await ref
+          .read(bookshelfProvider.notifier)
+          .recordOpen(
             filePath: filePath,
             fileName: filePath.split('/').last.split('\\').last,
             thumbnail: viewerState.thumbnail,
@@ -68,16 +88,39 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen> {
 
   /// 本棚のコミックをタップ → 最後に読んだページから開く
   Future<void> _openComic(ComicBook comic) async {
-    await ref.read(archiveLoadProvider.notifier).loadFile(
-          comic.filePath,
-          startPage: comic.lastPage,
-        );
+    if (comic.filePath.toLowerCase().endsWith('.pdf')) {
+      Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => PdfReaderScreen(
+            filePath: comic.filePath,
+            startPage: comic.lastPage,
+          ),
+        ),
+      );
+      return;
+    }
+    if (comic.filePath.toLowerCase().endsWith('.epub')) {
+      Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => EpubReaderScreen(
+            filePath: comic.filePath,
+            startChapter: comic.lastPage,
+          ),
+        ),
+      );
+      return;
+    }
+    await ref
+        .read(archiveLoadProvider.notifier)
+        .loadFile(comic.filePath, startPage: comic.lastPage);
 
     if (!mounted) return;
     final viewerState = ref.read(viewerProvider);
     if (viewerState.hasPages) {
       // 履歴を更新
-      await ref.read(bookshelfProvider.notifier).recordOpen(
+      await ref
+          .read(bookshelfProvider.notifier)
+          .recordOpen(
             filePath: comic.filePath,
             fileName: comic.fileName,
             thumbnail: viewerState.thumbnail,
@@ -91,9 +134,9 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen> {
   }
 
   void _navigateToViewer() {
-    Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const ViewerScreen()),
-    );
+    Navigator.of(
+      context,
+    ).push(MaterialPageRoute(builder: (_) => const ViewerScreen()));
   }
 
   @override
@@ -109,7 +152,8 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen> {
           IconButton(
             icon: Icon(isListView ? Icons.grid_view : Icons.list),
             tooltip: isListView ? 'グリッド表示' : 'リスト表示',
-            onPressed: () => ref.read(settingsProvider.notifier).toggleListView(),
+            onPressed: () =>
+                ref.read(settingsProvider.notifier).toggleListView(),
           ),
           PopupMenuButton<String>(
             onSelected: (value) {
@@ -121,16 +165,13 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen> {
                   applicationLegalese: '© 2025',
                   children: [
                     const SizedBox(height: 16),
-                    const Text('ZIP / CBZ 形式のコミックファイルを閲覧するためのアプリです。'),
+                    const Text('ZIP / CBZのコミックと、EPUB・PDFの電子書籍を閲覧できます。'),
                   ],
                 );
               }
             },
             itemBuilder: (context) => [
-              const PopupMenuItem(
-                value: 'about',
-                child: Text('アプリについて'),
-              ),
+              const PopupMenuItem(value: 'about', child: Text('アプリについて')),
             ],
           ),
         ],
@@ -141,7 +182,9 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen> {
               comics: bookshelfState.comics,
               onTap: _openComic,
               onDelete: (comic) {
-                ref.read(bookshelfProvider.notifier).deleteComic(comic.filePath);
+                ref
+                    .read(bookshelfProvider.notifier)
+                    .deleteComic(comic.filePath);
               },
               isListView: isListView,
             ),

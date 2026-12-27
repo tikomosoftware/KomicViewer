@@ -2,7 +2,7 @@
 # 2つのビルドを作成: フレームワーク依存版（軽量）と自己完結型版（単一EXE）
 
 param(
-    [string]$Version = "1.4",
+    [string]$Version = "1.5",
     [switch]$Clean
 )
 
@@ -48,7 +48,7 @@ try {
     dotnet build $ProjectFile --configuration Release
     
     if ($LASTEXITCODE -eq 0) {
-        $sourceDir = "bin/Release/net9.0-windows"
+        $sourceDir = "bin/Release/net9.0-windows10.0.19041.0"
         
         # Copy necessary files
         Copy-Item "$sourceDir/KomicViewer.exe" $TempFrameworkDir
@@ -57,6 +57,10 @@ try {
         Copy-Item "$sourceDir/KomicViewer.runtimeconfig.json" $TempFrameworkDir
         Copy-Item "$sourceDir/SharpCompress.dll" $TempFrameworkDir
         Copy-Item "$sourceDir/SkiaSharp.dll" $TempFrameworkDir
+        Copy-Item "$sourceDir/Microsoft.Web.WebView2.Core.dll" $TempFrameworkDir
+        Copy-Item "$sourceDir/Microsoft.Web.WebView2.WinForms.dll" $TempFrameworkDir
+        Copy-Item "$sourceDir/WinRT.Runtime.dll" $TempFrameworkDir
+        Copy-Item "$sourceDir/Microsoft.Windows.SDK.NET.dll" $TempFrameworkDir
         Copy-Item "README.md" $TempFrameworkDir
         
         # Copy only win-x64 runtime files

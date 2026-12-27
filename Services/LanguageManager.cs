@@ -52,7 +52,7 @@ public static class LanguageManager
         ["Next"] = "次へ",
         ["Prev"] = "前へ",
         ["OpenFileDialogTitle"] = "コミックファイルを開く",
-        ["ArchiveFilter"] = "アーカイブファイル|*.zip;*.rar;*.cbz;*.cbr|ZIPファイル|*.zip;*.cbz|RARファイル|*.rar;*.cbr|すべてのファイル|*.*",
+        ["ArchiveFilter"] = "コミック・電子書籍|*.zip;*.rar;*.cbz;*.cbr;*.epub;*.pdf|PDF|*.pdf|EPUB|*.epub|ZIPファイル|*.zip;*.cbz|RARファイル|*.rar;*.cbr|すべてのファイル|*.*",
         ["NoImagesFound"] = "画像が見つかりませんでした。",
         ["Error"] = "エラー",
         ["CouldNotOpenFile"] = "ファイルを開けませんでした:",
@@ -93,7 +93,7 @@ public static class LanguageManager
         ["Next"] = "Next",
         ["Prev"] = "Prev",
         ["OpenFileDialogTitle"] = "Open Comic File",
-        ["ArchiveFilter"] = "Archive|*.zip;*.rar;*.cbz;*.cbr|ZIP|*.zip;*.cbz|RAR|*.rar;*.cbr|All Files|*.*",
+        ["ArchiveFilter"] = "Comics and books|*.zip;*.rar;*.cbz;*.cbr;*.epub;*.pdf|PDF|*.pdf|EPUB|*.epub|ZIP|*.zip;*.cbz|RAR|*.rar;*.cbr|All Files|*.*",
         ["NoImagesFound"] = "No images found.",
         ["Error"] = "Error",
         ["CouldNotOpenFile"] = "Could not open file:",
@@ -152,7 +152,7 @@ Lightweight and easy-to-use comic/manga viewer
 
 [Dual Page Adjustment] (Dual page mode only)
 - 1-page adjustment: [ < ] [ > ] buttons
-- Keyboard shortcut: Shift + Left/Right Arrow
+- Keyboard shortcut: Ctrl + Left/Right Arrow
 
 [Theme]
 - Light/Dark theme: Toolbar theme button
@@ -206,7 +206,7 @@ Lightweight and easy-to-use comic/manga viewer
 
 【見開き調整】（見開きモード時のみ）
 ・ページ調整ボタン: [ < ] [ > ] で1ページずつ調整
-・キーボードショートカット: Shift + ← →
+・キーボードショートカット: Ctrl + ← →
 
 【テーマ】
 ・ライト/ダークテーマ切り替え: ツールバーのテーマボタン

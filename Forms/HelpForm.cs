@@ -8,6 +8,12 @@ namespace KomicViewer.Forms;
 
 public partial class HelpForm : Form
 {
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+
+    [System.Runtime.InteropServices.DllImport("uxtheme.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int SetWindowTheme(IntPtr hwnd, string? subAppName, string? subIdList);
+
     private readonly bool _isDarkMode;
 
     public HelpForm(bool isDarkMode = true)
@@ -15,6 +21,17 @@ public partial class HelpForm : Form
         _isDarkMode = isDarkMode;
         InitializeComponent();
         SetupContent();
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        if (OperatingSystem.IsWindowsVersionAtLeast(10))
+        {
+            int dark = _isDarkMode ? 1 : 0;
+            int attribute = OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041) ? 20 : 19;
+            DwmSetWindowAttribute(Handle, attribute, ref dark, sizeof(int));
+        }
     }
 
     private void SetupContent()
@@ -54,6 +71,9 @@ public partial class HelpForm : Form
             Text = GetHelpText()
         };
 
+        content.HandleCreated += (_, _) =>
+            SetWindowTheme(content.Handle, _isDarkMode ? "DarkMode_Explorer" : "Explorer", null);
+
         panel.Controls.Add(content);
         Controls.Add(panel);
 
@@ -68,6 +88,7 @@ public partial class HelpForm : Form
             ForeColor = textColor,
             FlatStyle = FlatStyle.Flat
         };
+        closeButton.FlatAppearance.BorderColor = _isDarkMode ? Color.FromArgb(90, 90, 90) : Color.FromArgb(180, 180, 180);
         closeButton.Click += (_, _) => Close();
         Controls.Add(closeButton);
     }

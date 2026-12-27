@@ -15,6 +15,7 @@ public sealed partial class ArchiveReader : IDisposable
     private List<ArchiveImage> _images = new();
     private IArchive? _archive;
     private Stream? _archiveStream;
+    private PdfBook? _pdf;
     private bool _disposed;
     private readonly object _sync = new();
     // One requested page and one speculative page may decode concurrently.
@@ -43,6 +44,16 @@ public sealed partial class ArchiveReader : IDisposable
                     throw new FileNotFoundException("Archive file not found", filePath);
 
                 var ext = Path.GetExtension(filePath).ToLowerInvariant();
+
+                if (ext == ".pdf")
+                {
+                    _pdf = new PdfBook(filePath);
+                    _images = Enumerable.Range(0, _pdf.PageCount).Select(i => new ArchiveImage
+                    {
+                        Index = i, EntryKey = $"{i}.png", Pdf = _pdf
+                    }).ToList();
+                    return;
+                }
 
                 // Open underlying stream and keep it alive while archive is used
                 _archiveStream = File.OpenRead(filePath);
@@ -160,9 +171,13 @@ public sealed partial class ArchiveReader : IDisposable
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     if (!IsCurrentEntry(pageIndex, entry)) return null;
-                    using var entryStream = entry.Entry.OpenEntryStream();
-                    entryStream.CopyTo(ms);
+                    if (entry.Pdf == null)
+                    {
+                        using var entryStream = entry.Entry!.OpenEntryStream();
+                        entryStream.CopyTo(ms);
+                    }
                 }
+                entry.Pdf?.RenderTo(ms, pageIndex, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
                 if (ms.Length == 0) return null;
                 ms.Position = 0;
@@ -349,6 +364,8 @@ public sealed partial class ArchiveReader : IDisposable
         _archive = null;
         _archiveStream?.Dispose();
         _archiveStream = null;
+        _pdf?.Dispose();
+        _pdf = null;
     }
 
     private static Bitmap CopyPixelsToBitmap(SKPixmap pixels)
@@ -404,7 +421,8 @@ public sealed partial class ArchiveReader : IDisposable
     {
         public int Index { get; init; }
         public required string EntryKey { get; init; }
-        public required IArchiveEntry Entry { get; init; }
+        public IArchiveEntry? Entry { get; init; }
+        public PdfBook? Pdf { get; init; }
         public Image? CachedImage { get; set; }
     }
 }

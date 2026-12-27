@@ -32,7 +32,7 @@ class ArchiveResult {
 /// アーカイブ読み込みサービス
 class ArchiveReader {
   static const supportedArchiveExtensions = {
-    '.zip', '.cbz', '.rar', '.cbr', '.epub',
+    '.zip', '.cbz', '.rar', '.cbr',
   };
 
   static const supportedImageExtensions = {

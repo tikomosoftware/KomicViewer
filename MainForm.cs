@@ -17,6 +17,7 @@ public partial class MainForm : Form
     private const uint DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     private readonly ArchiveReader _archiveReader = new();
     private readonly ComicViewerPanel _viewerPanel = new();
+    private EpubReaderForm? _epubReader;
     private int _currentPage;
     private CancellationTokenSource? _displayCancellation;
     private bool _isLoadingArchive;
@@ -37,6 +38,7 @@ public partial class MainForm : Form
     
     // ページスライダー関連
     private ModernProgressSlider? _pageSlider;
+    private bool _updatingSlider;
 
     public MainForm()
     {
@@ -139,6 +141,7 @@ public partial class MainForm : Form
     private ToolStripButton? _adjustPrevBtn; // 見開き用1ページ戻し
     private ToolStripButton? _adjustNextBtn; // 見開き用1ページ送り
     private ToolStripButton? _directionBtn;  // 右開き・左開き切り替えボタン
+    private ContextMenuStrip? _languageContextMenu;
     private ContextMenuStrip? _fileContextMenu; // ファイルメニュー
     private ToolStripButton? _fullscreenBtn; // フルスクリーンボタン
     private ToolStripButton? _topMostBtn; // 最前面表示ボタン
@@ -411,6 +414,7 @@ public partial class MainForm : Form
             ShowImageMargin = false,
             Renderer = new ModernToolStripRenderer(_isDarkMode)
         };
+        _languageContextMenu = langMenu;
         var jaItem = new ToolStripMenuItem(LanguageManager.GetString("Japanese")) { Tag = Language.Japanese };
         var enItem = new ToolStripMenuItem(LanguageManager.GetString("English")) { Tag = Language.English };
         jaItem.Click += (s, e) => ChangeLanguage(Language.Japanese);
@@ -483,6 +487,12 @@ public partial class MainForm : Form
             IsDarkMode = _isDarkMode
         };
         _pageSlider.ValueChanged += (s, e) => {
+            if (_updatingSlider) return;
+            if (_epubReader != null)
+            {
+                _ = _epubReader.GoToProgressAsync(_pageSlider.Value / 10000.0);
+                return;
+            }
             if (_archiveReader.IsLoaded)
             {
                 int targetPage = _pageSlider.Value;
@@ -510,6 +520,18 @@ public partial class MainForm : Form
 
     private void UpdateSlider()
     {
+        if (_pageSlider != null && _epubReader != null)
+        {
+            _updatingSlider = true;
+            try
+            {
+                _pageSlider.Maximum = 10000;
+                if (!_pageSlider.Capture)
+                    _pageSlider.Value = (int)Math.Round(_epubReader.Progress * 10000);
+            }
+            finally { _updatingSlider = false; }
+            return;
+        }
         if (_pageSlider != null && _archiveReader.IsLoaded)
         {
             _pageSlider.Maximum = _archiveReader.PageCount - 1;
@@ -519,6 +541,7 @@ public partial class MainForm : Form
 
     private void MainForm_KeyDown(object? sender, KeyEventArgs e)
     {
+        if (_epubReader?.ContentsFocused == true) return;
         switch (e.KeyCode)
         {
             case System.Windows.Forms.Keys.Right:
@@ -539,7 +562,7 @@ public partial class MainForm : Form
                 e.Handled = true;
                 break;
             case System.Windows.Forms.Keys.End:
-                GoToPage(_archiveReader.PageCount - 1);
+                GoToPage((_epubReader?.ChapterCount ?? _archiveReader.PageCount) - 1);
                 e.Handled = true;
                 break;
             case System.Windows.Forms.Keys.D1:
@@ -567,6 +590,22 @@ public partial class MainForm : Form
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
+        if (_epubReader?.ContentsFocused == true && (keyData & Keys.Modifiers) == Keys.None)
+            return base.ProcessCmdKey(ref msg, keyData);
+        if (_epubReader == null && _viewerPanel.ViewMode == ViewMode.DualPage)
+        {
+            if (keyData == (Keys.Control | Keys.Right))
+            {
+                AdjustPageForward();
+                return true;
+            }
+            if (keyData == (Keys.Control | Keys.Left))
+            {
+                AdjustPageBackward();
+                return true;
+            }
+        }
+
         // Handle navigation keys at a low level so they work regardless of focused control
         switch (keyData & Keys.KeyCode)
         {
@@ -585,7 +624,7 @@ public partial class MainForm : Form
                 GoToPage(0);
                 return true;
             case Keys.End:
-                GoToPage(_archiveReader.PageCount - 1);
+                GoToPage((_epubReader?.ChapterCount ?? _archiveReader.PageCount) - 1);
                 return true;
             case Keys.D1:
                 _desiredViewMode = ViewMode.SinglePage;
@@ -684,6 +723,29 @@ public partial class MainForm : Form
     private async Task LoadArchiveAsync(string filePath)
     {
         if (_isLoadingArchive || _isClosing) return;
+        if (Path.GetExtension(filePath).Equals(".epub", StringComparison.OrdinalIgnoreCase))
+        {
+            CloseFile();
+            _epubReader = new EpubReaderForm(filePath)
+            {
+                TopLevel = false,
+                FormBorderStyle = FormBorderStyle.None,
+                ShowInTaskbar = false,
+                MinimumSize = Size.Empty,
+                Dock = DockStyle.Fill
+            };
+            _epubReader.ApplyTheme(_isDarkMode);
+            _epubReader.ProgressChanged += (_, _) => { UpdateSlider(); UpdateTitle(); };
+            UpdateSlider();
+            _viewerPanel.Controls.Add(_epubReader);
+            _epubReader.Show();
+            _epubReader.BringToFront();
+            SetEpubControlsEnabled(false);
+            Text = $"Komic Viewer - {Path.GetFileName(filePath)}";
+            UpdateTitle();
+            return;
+        }
+        CloseEpubReader();
         _isLoadingArchive = true;
         CancelDisplay();
         _viewerPanel.ClearPages();
@@ -726,6 +788,7 @@ public partial class MainForm : Form
 
     private async void UpdateDisplay()
     {
+        if (_epubReader != null) { UpdateTitle(); return; }
         if (_isLoadingArchive || _isClosing) return;
         CancelDisplay();
         if (!_archiveReader.IsLoaded)
@@ -800,6 +863,11 @@ public partial class MainForm : Form
 
     private void UpdateTitle()
     {
+        if (_epubReader != null)
+        {
+            if (_pageLabel != null) _pageLabel.Text = $"EPUB {_epubReader.Progress:P0}";
+            return;
+        }
         if (_pageLabel != null)
         {
             var pageDisplay = _viewerPanel.ViewMode == ViewMode.DualPage && _currentPage + 1 < _archiveReader.PageCount
@@ -812,6 +880,7 @@ public partial class MainForm : Form
 
     private void NextPage()
     {
+        if (_epubReader != null) { _ = _epubReader.MovePageAsync(1); return; }
         if (_isLoadingArchive || _isClosing || !_archiveReader.IsLoaded) return;
 
         var increment = _viewerPanel.ViewMode == ViewMode.DualPage ? 2 : 1;
@@ -826,6 +895,7 @@ public partial class MainForm : Form
 
     private void PreviousPage()
     {
+        if (_epubReader != null) { _ = _epubReader.MovePageAsync(-1); return; }
         if (_isLoadingArchive || _isClosing || !_archiveReader.IsLoaded) return;
 
         var decrement = _viewerPanel.ViewMode == ViewMode.DualPage ? 2 : 1;
@@ -847,6 +917,7 @@ public partial class MainForm : Form
 
     private void GoToPage(int page)
     {
+        if (_epubReader != null) { _epubReader.GoToChapter(page); return; }
         if (_isLoadingArchive || _isClosing || !_archiveReader.IsLoaded) return;
         
         _currentPage = Math.Clamp(page, 0, _archiveReader.PageCount - 1);
@@ -914,8 +985,8 @@ public partial class MainForm : Form
                 _toolbar.Location = new Point(0, 2); // 見切れ防止のため2px下に配置
                 _toolbar.Width = this.Width;
                 _toolbar.BringToFront();
-                _toolbar.Visible = false;
-                _isToolbarVisible = false;
+                _toolbar.Visible = _epubReader != null;
+                _isToolbarVisible = _epubReader != null;
             }
             // フルスクリーンボタンのテキストを変更
             if (_fullscreenBtn != null)
@@ -931,7 +1002,7 @@ public partial class MainForm : Form
     private static bool IsArchiveFile(string path)
     {
         var ext = Path.GetExtension(path).ToLowerInvariant();
-        return ext is ".zip" or ".rar" or ".cbz" or ".cbr";
+        return ext is ".zip" or ".rar" or ".cbz" or ".cbr" or ".epub" or ".pdf";
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
@@ -944,6 +1015,7 @@ public partial class MainForm : Form
         _toolbarHideTimer?.Stop();
         _toolbarHideTimer?.Dispose();
         _archiveReader.Dispose();
+        CloseEpubReader();
     }
 
     private void Viewer_ClickLeft(object? sender, EventArgs e)
@@ -1072,11 +1144,31 @@ public partial class MainForm : Form
         }
     }
 
+    private void SetEpubControlsEnabled(bool enabled)
+    {
+        if (_viewToggleBtn != null) _viewToggleBtn.Enabled = enabled;
+        if (_directionBtn != null) _directionBtn.Enabled = enabled;
+        if (_adjustPrevBtn != null) _adjustPrevBtn.Enabled = enabled;
+        if (_adjustNextBtn != null) _adjustNextBtn.Enabled = enabled;
+    }
+
+    private void CloseEpubReader()
+    {
+        var reader = _epubReader;
+        _epubReader = null;
+        if (reader == null) return;
+        _viewerPanel.Controls.Remove(reader);
+        reader.Close();
+        reader.Dispose();
+        SetEpubControlsEnabled(true);
+    }
+
     private void CloseFile()
     {
         if (_isLoadingArchive) return;
         CancelDisplay();
         _archiveReader.Close();
+        CloseEpubReader();
         _currentPage = 0;
         _viewerPanel.ClearPages();
         Text = "Komic Viewer";
@@ -1126,6 +1218,7 @@ public partial class MainForm : Form
 
     private void ToolbarHideTimer_Tick(object? sender, EventArgs e)
     {
+        if (_epubReader != null) return;
         _toolbarHideTimer?.Stop();
         _lastTimerStart = DateTime.MinValue; // タイマー状態をリセット
         
@@ -1330,8 +1423,8 @@ public partial class MainForm : Form
     private void ToggleTheme(ToolStripButton themeBtn)
     {
         _isDarkMode = themeBtn.Checked;
-        ApplyTheme();
         themeBtn.Text = _isDarkMode ? LanguageManager.GetString("ThemeDark") : LanguageManager.GetString("ThemeLight");
+        ApplyTheme();
         SaveSettings(); // テーマ設定を保存
     }
 
@@ -1516,6 +1609,9 @@ public partial class MainForm : Form
             if (_toolbar != null)
             {
                 _toolbar.Renderer = new ModernToolStripRenderer(true);
+                _toolbar.OverflowButton.DropDown.Renderer = new ModernToolStripRenderer(true);
+                _toolbar.OverflowButton.DropDown.BackColor = Color.FromArgb(35, 35, 35);
+                _toolbar.OverflowButton.DropDown.ForeColor = Color.White;
                 
                 // 全てのツールバーアイテムのアイコンのみ更新（背景などはレンダラーが担当）
                 foreach (ToolStripItem item in _toolbar.Items)
@@ -1532,7 +1628,6 @@ public partial class MainForm : Form
                 if (_topMostBtn != null)
                 {
                     _topMostBtn.ForeColor = Color.White;
-                    _topMostBtn.BackColor = Color.FromArgb(50, 50, 50);
                 }
 
                 // スライダーのテーマも更新
@@ -1563,6 +1658,9 @@ public partial class MainForm : Form
             if (_toolbar != null)
             {
                 _toolbar.Renderer = new ModernToolStripRenderer(false);
+                _toolbar.OverflowButton.DropDown.Renderer = new ModernToolStripRenderer(false);
+                _toolbar.OverflowButton.DropDown.BackColor = Color.FromArgb(245, 245, 245);
+                _toolbar.OverflowButton.DropDown.ForeColor = Color.Black;
 
                 // 全てのツールバーアイテムのアイコンを更新
                 foreach (ToolStripItem item in _toolbar.Items)
@@ -1591,7 +1689,24 @@ public partial class MainForm : Form
         }
 
         // 再描画
+        if (_pageSlider != null) _pageSlider.IsDarkMode = _isDarkMode;
+        ApplyMenuTheme(_fileContextMenu);
+        ApplyMenuTheme(_languageContextMenu);
+        _epubReader?.ApplyTheme(_isDarkMode);
         Invalidate(true);
+    }
+
+    private void ApplyMenuTheme(ContextMenuStrip? menu)
+    {
+        if (menu == null) return;
+        menu.BackColor = _isDarkMode ? Color.FromArgb(35, 35, 35) : Color.FromArgb(245, 245, 245);
+        menu.ForeColor = _isDarkMode ? Color.White : Color.Black;
+        menu.Renderer = new ModernToolStripRenderer(_isDarkMode);
+        foreach (ToolStripItem item in menu.Items)
+        {
+            item.BackColor = menu.BackColor;
+            item.ForeColor = menu.ForeColor;
+        }
     }
 
     protected override void SetVisibleCore(bool value)
@@ -1704,6 +1819,22 @@ public class ModernToolStripRenderer : ToolStripProfessionalRenderer
         e.Graphics.DrawLine(pen, e.AffectedBounds.Left, e.AffectedBounds.Bottom - 1, e.AffectedBounds.Right, e.AffectedBounds.Bottom - 1);
     }
 
+    protected override void OnRenderOverflowButtonBackground(ToolStripItemRenderEventArgs e)
+    {
+        var bounds = new Rectangle(Point.Empty, e.Item.Size);
+        var background = _isDarkMode ? Color.FromArgb(35, 35, 35) : Color.FromArgb(245, 245, 245);
+        if (e.Item.Pressed || e.Item.Selected)
+            background = _isDarkMode ? Color.FromArgb(65, 65, 65) : Color.FromArgb(220, 220, 220);
+        using var brush = new SolidBrush(background);
+        e.Graphics.FillRectangle(brush, bounds);
+        var centerX = bounds.Width / 2;
+        var centerY = bounds.Height / 2;
+        using var pen = new Pen(_isDarkMode ? Color.White : Color.Black, 1.5f);
+        e.Graphics.DrawLine(pen, centerX - 3, centerY - 2, centerX, centerY + 1);
+        e.Graphics.DrawLine(pen, centerX, centerY + 1, centerX + 3, centerY - 2);
+        e.Graphics.DrawLine(pen, centerX - 3, centerY + 4, centerX + 3, centerY + 4);
+    }
+
     protected override void OnRenderButtonBackground(ToolStripItemRenderEventArgs e)
     {
         if (!e.Item.Selected && !e.Item.Pressed && !(e.Item is ToolStripButton btn && btn.Checked)) return;
@@ -1740,8 +1871,10 @@ public class ModernToolStripRenderer : ToolStripProfessionalRenderer
     {
         var color = _isDarkMode ? Color.FromArgb(60, 60, 60) : Color.FromArgb(200, 200, 200);
         using var pen = new Pen(color);
-        int mid = e.Item.Height / 2;
-        e.Graphics.DrawLine(pen, e.Item.Width / 2, 4, e.Item.Width / 2, e.Item.Height - 4);
+        if (e.Vertical)
+            e.Graphics.DrawLine(pen, e.Item.Width / 2, 4, e.Item.Width / 2, e.Item.Height - 4);
+        else
+            e.Graphics.DrawLine(pen, 4, e.Item.Height / 2, e.Item.Width - 4, e.Item.Height / 2);
     }
 
     private GraphicsPath GetRoundedRectanglePath(Rectangle rect, int radius)
@@ -1766,6 +1899,7 @@ public class ModernColorTable : ProfessionalColorTable
         _isDarkMode = isDarkMode;
     }
 
+    public override Color ToolStripDropDownBackground => _isDarkMode ? Color.FromArgb(35, 35, 35) : Color.FromArgb(245, 245, 245);
     public override Color ToolStripBorder => Color.Transparent; // Remove border
     public override Color MenuItemBorder => Color.Transparent;
     public override Color MenuItemSelected => _isDarkMode ? Color.FromArgb(70, 70, 70) : Color.FromArgb(220, 220, 220);

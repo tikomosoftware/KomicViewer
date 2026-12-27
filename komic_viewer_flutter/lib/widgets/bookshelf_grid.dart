@@ -111,7 +111,7 @@ class _BookshelfListTile extends StatelessWidget {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    '${comic.lastPage + 1} / ${comic.totalPages} ページ',
+                    '${comic.lastPage + 1} / ${comic.totalPages} ${comic.filePath.toLowerCase().endsWith('.epub') ? '章' : 'ページ'}',
                     style: TextStyle(fontSize: 12, color: Colors.grey[500]),
                   ),
                   if (!fileExists)

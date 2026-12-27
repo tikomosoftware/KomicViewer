@@ -8,10 +8,7 @@ class ArchiveLoadState {
   final bool isLoading;
   final String? errorMessage;
 
-  const ArchiveLoadState({
-    this.isLoading = false,
-    this.errorMessage,
-  });
+  const ArchiveLoadState({this.isLoading = false, this.errorMessage});
 
   ArchiveLoadState copyWith({
     bool? isLoading,
@@ -35,15 +32,10 @@ class ArchiveNotifier extends StateNotifier<ArchiveLoadState> {
   /// [startPage] 開始ページ（本棚から再開する場合に使用）
   /// 返り値: 選択されたファイルパス（キャンセル時は null）
   Future<String?> pickAndLoadFile({int startPage = 0}) async {
-    state = state.copyWith(
-      isLoading: true,
-      errorMessage: () => null,
-    );
+    state = state.copyWith(isLoading: true, errorMessage: () => null);
 
     try {
-      final result = await FilePicker.platform.pickFiles(
-        type: FileType.any,
-      );
+      final result = await FilePicker.platform.pickFiles(type: FileType.any);
 
       if (result == null || result.files.isEmpty) {
         // ユーザーがキャンセルした
@@ -62,7 +54,7 @@ class ArchiveNotifier extends StateNotifier<ArchiveLoadState> {
 
       // 拡張子チェック（FileType.any で選択させるため、ここでバリデーション）
       final ext = filePath.split('.').last.toLowerCase();
-      if (!{'zip', 'cbz', 'rar', 'cbr', 'epub'}.contains(ext)) {
+      if (!{'zip', 'cbz', 'rar', 'cbr', 'epub', 'pdf'}.contains(ext)) {
         state = state.copyWith(
           isLoading: false,
           errorMessage: () => '対応していないファイル形式です',
@@ -70,11 +62,15 @@ class ArchiveNotifier extends StateNotifier<ArchiveLoadState> {
         return null;
       }
 
+      if (ext == 'epub' || ext == 'pdf') {
+        state = state.copyWith(isLoading: false);
+        return filePath;
+      }
+
       // ViewerProvider にファイル読み込みを委譲
-      await _ref.read(viewerProvider.notifier).loadComic(
-            filePath,
-            startPage: startPage,
-          );
+      await _ref
+          .read(viewerProvider.notifier)
+          .loadComic(filePath, startPage: startPage);
 
       state = state.copyWith(isLoading: false);
       return filePath;
@@ -89,16 +85,12 @@ class ArchiveNotifier extends StateNotifier<ArchiveLoadState> {
 
   /// 指定パスのファイルを直接読み込む（本棚からの再開用）
   Future<void> loadFile(String filePath, {int startPage = 0}) async {
-    state = state.copyWith(
-      isLoading: true,
-      errorMessage: () => null,
-    );
+    state = state.copyWith(isLoading: true, errorMessage: () => null);
 
     try {
-      await _ref.read(viewerProvider.notifier).loadComic(
-            filePath,
-            startPage: startPage,
-          );
+      await _ref
+          .read(viewerProvider.notifier)
+          .loadComic(filePath, startPage: startPage);
       state = state.copyWith(isLoading: false);
     } catch (_) {
       state = state.copyWith(
@@ -117,5 +109,5 @@ class ArchiveNotifier extends StateNotifier<ArchiveLoadState> {
 /// アーカイブ読み込み状態プロバイダ
 final archiveLoadProvider =
     StateNotifierProvider<ArchiveNotifier, ArchiveLoadState>((ref) {
-  return ArchiveNotifier(ref);
-});
+      return ArchiveNotifier(ref);
+    });
