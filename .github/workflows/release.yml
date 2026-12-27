@@ -1,9 +1,12 @@
 name: Release Build
 
 on:
-  push:
-    tags:
-      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (for example, 1.5.0)'
+        required: true
+        type: string
 
 jobs:
   build-and-release:
@@ -24,8 +27,8 @@ jobs:
       id: get_version
       shell: pwsh
       run: |
-        $tag = "${{ github.ref_name }}"
-        $version = $tag -replace '^v', ''
+        $version = "${{ inputs.version }}" -replace '^v', ''
+        if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a version such as 1.5.0' }
         echo "VERSION=$version" >> $env:GITHUB_OUTPUT
         echo "Version: $version"
     
@@ -37,6 +40,8 @@ jobs:
     - name: Create Release
       uses: softprops/action-gh-release@v1
       with:
+        tag_name: v${{ steps.get_version.outputs.VERSION }}
+        fail_on_unmatched_files: true
         files: |
           dist/KomicViewer-v${{ steps.get_version.outputs.VERSION }}-framework-dependent-release.zip
           dist/KomicViewer-v${{ steps.get_version.outputs.VERSION }}-standalone-release.zip
@@ -46,13 +51,12 @@ jobs:
           ### ダウンロード
           
           **フレームワーク依存版（軽量）:**
-          - サイズ: 約2MB
           - 必要環境: .NET 9.0 Desktop Runtime
           - [.NET 9.0 Runtimeをダウンロード](https://dotnet.microsoft.com/download/dotnet/9.0)
           
           **自己完結型版（単一EXE）:**
-          - サイズ: 約45MB
           - 必要環境: なし（.NET Runtimeのインストール不要）
+          - EPUB表示には Microsoft Edge WebView2 Runtime が必要です。
           
           ### 変更内容
           

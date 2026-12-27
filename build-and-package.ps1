@@ -44,30 +44,12 @@ $frameworkBuildSuccess = $false
 try {
     New-Item -ItemType Directory -Path $TempFrameworkDir -Force | Out-Null
     
-    Write-Host "  Building..." -ForegroundColor Gray
-    dotnet build $ProjectFile --configuration Release
+    Write-Host "  Publishing..." -ForegroundColor Gray
+    dotnet publish $ProjectFile -c Release -r win-x64 --self-contained false `
+        -p:PublishSingleFile=false -o $TempFrameworkDir
     
     if ($LASTEXITCODE -eq 0) {
-        $sourceDir = "bin/Release/net9.0-windows10.0.19041.0"
-        
-        # Copy necessary files
-        Copy-Item "$sourceDir/KomicViewer.exe" $TempFrameworkDir
-        Copy-Item "$sourceDir/KomicViewer.dll" $TempFrameworkDir
-        Copy-Item "$sourceDir/KomicViewer.deps.json" $TempFrameworkDir
-        Copy-Item "$sourceDir/KomicViewer.runtimeconfig.json" $TempFrameworkDir
-        Copy-Item "$sourceDir/SharpCompress.dll" $TempFrameworkDir
-        Copy-Item "$sourceDir/SkiaSharp.dll" $TempFrameworkDir
-        Copy-Item "$sourceDir/Microsoft.Web.WebView2.Core.dll" $TempFrameworkDir
-        Copy-Item "$sourceDir/Microsoft.Web.WebView2.WinForms.dll" $TempFrameworkDir
-        Copy-Item "$sourceDir/WinRT.Runtime.dll" $TempFrameworkDir
-        Copy-Item "$sourceDir/Microsoft.Windows.SDK.NET.dll" $TempFrameworkDir
         Copy-Item "README.md" $TempFrameworkDir
-        
-        # Copy only win-x64 runtime files
-        if (Test-Path "$sourceDir/runtimes/win-x64") {
-            New-Item -ItemType Directory -Path "$TempFrameworkDir/runtimes/win-x64/native" -Force | Out-Null
-            Copy-Item "$sourceDir/runtimes/win-x64/native/*" "$TempFrameworkDir/runtimes/win-x64/native/" -ErrorAction SilentlyContinue
-        }
         
         # Create ZIP
         Compress-Archive -Path "$TempFrameworkDir/*" -DestinationPath $FrameworkZipFile -Force
